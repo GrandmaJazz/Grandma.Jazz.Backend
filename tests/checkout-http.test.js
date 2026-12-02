@@ -58,3 +58,17 @@ test('API returns actionable validation errors and disallows legacy retry bypass
  const retry=await request(`/${id}/retry-payment`,{});
  assert.equal(retry.status,409);assert.match(retry.body.message,/new checkout/);
 });
+
+test('expired international rates are omitted from destination list while Thailand remains available',async()=>{
+ const activeReview=shippingConfig.reviewDueAt;
+ try {
+  const before=await request('/shipping-config',null,false);
+  assert.ok(before.body.countries.includes('United Kingdom'));
+  shippingConfig.reviewDueAt='2000-01-01';
+  const expired=await request('/shipping-config',null,false);
+  assert.equal(expired.status,200);assert.deepEqual(expired.body.countries,['Thailand']);
+  assert.equal((await request('/quote',cart)).status,503);
+  const domestic=await request('/quote',{...cart,destinationCountry:'Thailand'});
+  assert.equal(domestic.status,200);assert.equal(domestic.body.quote.shipping.rateThb,shippingConfig.domesticFlatThb);
+ } finally { shippingConfig.reviewDueAt=activeReview; }
+});
