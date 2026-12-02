@@ -17,7 +17,9 @@ const quoteFor = (input, userId) => buildQuote(input, userId, quoteDependencies)
 
 const getShippingConfig = (req, res) => {
   res.set('Cache-Control', 'no-store').json({ success: true,
-    countries: (defaultConfig.enabledDestinations || Object.keys(defaultConfig.countryZones)).slice().sort(),
+    countries: (defaultConfig.enabledDestinations || Object.keys(defaultConfig.countryZones))
+      .filter(country => country === 'Thailand' || Date.now() < Date.parse(`${defaultConfig.reviewDueAt}T00:00:00Z`))
+      .sort(),
     packagingGrams: defaultConfig.packagingGrams, service: defaultConfig.service,
     rateVersion: defaultConfig.version });
 };
