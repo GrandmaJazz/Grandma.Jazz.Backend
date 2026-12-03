@@ -1,5 +1,5 @@
 const { createHash } = require('node:crypto');
-const { buildQuote, defaultConfig, CheckoutError } = require('./checkoutQuote');
+const { buildQuote, calculateShipping, defaultConfig, CheckoutError } = require('./checkoutQuote');
 const { currencyChoices, makeUsdFxSnapshot, convertMinor } = require('./checkoutFx');
 
 // Published editorial selections. Commercial availability must still come
@@ -19,11 +19,13 @@ const catalogue = new Map([
 ]);
 const reject = (message, status = 400) => { throw new CheckoutError(message, status); };
 
-async function buildGarmentsPickupQuote(input, userId, dependencies = {}) {
+async function buildGarmentsQuote(input, userId, dependencies = {}) {
   const { availableGarments, config = defaultConfig } = dependencies;
   const lines = input?.orderItems;
-  if (!userId || input?.fulfillment !== 'cafe_pickup' || !Array.isArray(lines) || !lines.length || lines.length > 100)
-    reject('Choose café pickup and review your basket.');
+  const fulfillment = input?.fulfillment;
+  if (!userId || !['cafe_pickup', 'shipping'].includes(fulfillment) || !Array.isArray(lines) || !lines.length || lines.length > 100)
+    reject('Choose café pickup or shipping and review your basket.');
+  const destinationCountry = fulfillment === 'shipping' ? input.destinationCountry : 'Thailand';
   if (typeof availableGarments !== 'function') reject('GARMENTS checkout availability is offline.', 503);
   const currency = input.currency ?? 'THB';
   if (!currencyChoices.includes(currency)) reject('Choose Thai baht, US dollars or British pounds.');
@@ -36,7 +38,7 @@ async function buildGarmentsPickupQuote(input, userId, dependencies = {}) {
       reject('Each available GARMENTS piece can only be added once.');
     garments.add(line.garment);
   }
-  if (!garments.size) reject('This pickup quote needs a GARMENTS piece.');
+  if (!garments.size) reject('This quote needs a GARMENTS piece.');
   if (!merchandise.length && input.discountCode) reject('Shop discounts apply to Grandma Jazz merchandise only.');
   const availability = await availableGarments([...garments]);
   if (!(availability instanceof Set)) reject('GARMENTS checkout availability is offline.', 503);
@@ -45,6 +47,27 @@ async function buildGarmentsPickupQuote(input, userId, dependencies = {}) {
   const shop = merchandise.length ? await buildQuote({
     orderItems: merchandise, destinationCountry: 'Thailand', discountCode: input.discountCode,
   }, userId, { ...dependencies, config, pickupMerchandiseOnly: true }) : undefined;
+  let postage;
+  if (fulfillment === 'shipping') {
+    if (typeof dependencies.loadGarmentShipping !== 'function') reject('GARMENTS shipping is unavailable.', 503);
+    const shippingRecords = await dependencies.loadGarmentShipping([...garments]);
+    if (!(shippingRecords instanceof Map)) reject('GARMENTS shipping is unavailable.', 503);
+    let weightGrams = (shop?.orderItems || []).reduce((sum, item) => sum + Math.ceil(item.weight * 1000) * item.quantity, 0);
+    if (destinationCountry !== 'Thailand' && shop?.orderItems.some(item =>
+      !config.internationalProductIds?.includes(item.product)))
+      reject('This basket needs a destination and contents check. Contact the shop before overseas delivery.');
+    for (const slug of garments) {
+      const record = shippingRecords.get(slug);
+      if (!Number.isSafeInteger(record?.packedItemGrams) || record.packedItemGrams <= 0)
+        reject('A GARMENTS piece needs a confirmed packed weight before it can ship.', 409);
+      if (!Array.isArray(record.approvedDestinations) || !record.approvedDestinations.includes(destinationCountry))
+        reject('A GARMENTS piece needs a delivery quote for this destination.');
+      // Individual item wrapping is weighed with the piece. The store rate
+      // calculator adds one shared outer packaging allowance per shipment.
+      weightGrams += record.packedItemGrams;
+    }
+    postage = calculateShipping(destinationCountry, weightGrams, config, dependencies.now);
+  }
   const needsFx = currency !== 'THB' || merchandise.length > 0;
   if (needsFx && typeof dependencies.getRates !== 'function') reject('Exchange rates are unavailable.', 503);
   const fx = needsFx ? makeUsdFxSnapshot(await dependencies.getRates(), dependencies.now ?? new Date()) : null;
@@ -62,13 +85,21 @@ async function buildGarmentsPickupQuote(input, userId, dependencies = {}) {
     .reduce((s, item) => s + item.unitMinor * item.quantity, 0);
   const subtotalCents = orderItems.reduce((s, item) => s + item.unitMinor * item.quantity, 0);
   const discountCents = shop?.discountCents ? Math.min(merchandiseSubtotal, convert(shop.discountCents)) : 0;
+  const shipping = postage
+    ? { service: postage.service, rateVersion: postage.rateVersion, packedWeightGrams: postage.packedWeightGrams,
+      bracketGrams: postage.bracketGrams, baseCurrency: 'THB', baseMinor: postage.rateThb * 100,
+      shippingCents: convert(postage.rateThb * 100, 'THB') }
+    : { service: 'Café pickup', shippingCents: 0 };
   const quote = {
-    currency, fulfillment: 'cafe_pickup', destinationCountry: 'Thailand', orderItems,
-    shipping: { service: 'Café pickup', shippingCents: 0 }, fx,
+    currency, fulfillment, destinationCountry, orderItems, shipping, fx,
     subtotalCents, discountCents, discountCode: shop?.discountCode || null,
-    totalCents: subtotalCents - discountCents,
+    totalCents: subtotalCents - discountCents + shipping.shippingCents,
   };
   return { ...quote, quoteId: createHash('sha256').update(JSON.stringify({ userId: String(userId), ...quote })).digest('hex') };
 }
 
-module.exports = { buildGarmentsPickupQuote };
+async function buildGarmentsPickupQuote(input, userId, dependencies) {
+  if (input?.fulfillment !== 'cafe_pickup') reject('Choose café pickup and review your basket.');
+  return buildGarmentsQuote(input, userId, dependencies);
+}
+module.exports = { buildGarmentsQuote, buildGarmentsPickupQuote };

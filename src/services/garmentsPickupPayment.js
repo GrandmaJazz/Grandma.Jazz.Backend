@@ -2,25 +2,31 @@ const { currencyChoices } = require('./checkoutFx');
 
 // Do not pass this quote directly into the legacy USD payment path.
 function pickupPaymentConfig(quote, orderId, clientUrl) {
-  if (quote?.fulfillment !== 'cafe_pickup' || !currencyChoices.includes(quote.currency) ||
+  if (!['cafe_pickup', 'shipping'].includes(quote?.fulfillment) || !currencyChoices.includes(quote.currency) ||
       !quote.orderItems.some(item => item.source === 'garments') ||
       !Number.isSafeInteger(quote.totalCents) || quote.totalCents <= 0 ||
-      quote.discountCents < 0 || quote.orderItems.some(x => !Number.isSafeInteger(x.unitMinor) || x.unitMinor < 0 ||
+      !Number.isSafeInteger(quote.shipping?.shippingCents) || quote.shipping.shippingCents < 0 ||
+      (quote.fulfillment === 'cafe_pickup' && quote.shipping.shippingCents !== 0) ||
+      (quote.fulfillment === 'shipping' && (quote.shipping.shippingCents <= 0 || !quote.shipping.rateVersion)) ||
+      !Number.isSafeInteger(quote.discountCents) || quote.discountCents < 0 || quote.orderItems.some(x => !Number.isSafeInteger(x.unitMinor) || x.unitMinor < 0 ||
         !Number.isSafeInteger(x.quantity) || x.quantity < 1 || (x.source === 'garments' && x.quantity !== 1)) ||
-      quote.orderItems.reduce((t, x) => t + x.unitMinor * x.quantity, 0) - quote.discountCents !== quote.totalCents)
-    throw Object.assign(new Error('Confirm a valid GARMENTS pickup quote before payment.'), { status: 409 });
+      quote.orderItems.reduce((t, x) => t + x.unitMinor * x.quantity, 0) - quote.discountCents + quote.shipping.shippingCents !== quote.totalCents)
+    throw Object.assign(new Error('Confirm a valid GARMENTS quote before payment.'), { status: 409 });
   const currency = quote.currency.toLowerCase();
   return {
     mode: 'payment', payment_method_types: ['card'], adaptive_pricing: { enabled: false },
-    line_items: quote.orderItems.map(item => ({
+    line_items: [...quote.orderItems.map(item => ({
       price_data: { currency, unit_amount: item.unitMinor, product_data: {
         name: item.source === 'garments' ? `GARMENTS ${item.edition} · ${item.name}` : item.name,
       } },
       quantity: item.quantity,
-    })),
+    })), ...(quote.fulfillment === 'shipping' ? [{
+      price_data: { currency, unit_amount: quote.shipping.shippingCents, product_data: { name: quote.shipping.service } },
+      quantity: 1,
+    }] : [])],
     success_url: `${clientUrl}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${clientUrl}/orders/${orderId}`,
-    metadata: { type: 'order', fulfillment: 'cafe_pickup', orderId: String(orderId), quoteId: quote.quoteId },
+    metadata: { type: 'order', fulfillment: quote.fulfillment, orderId: String(orderId), quoteId: quote.quoteId },
   };
 }
 
@@ -38,9 +44,9 @@ async function createGarmentsPickupSession(stripe, quote, orderId, clientUrl, at
 
 function pickupSessionOutcome(session, order) {
   const quote = order.checkoutQuote;
-  if (quote?.fulfillment !== 'cafe_pickup' ||
+  if (!['cafe_pickup', 'shipping'].includes(quote?.fulfillment) ||
       !order.checkoutSessionId || session?.id !== order.checkoutSessionId ||
-      session.metadata?.type !== 'order' || session.metadata.fulfillment !== 'cafe_pickup' ||
+      session.metadata?.type !== 'order' || session.metadata.fulfillment !== quote.fulfillment ||
       session.metadata.orderId !== String(order._id) || session.metadata.quoteId !== quote.quoteId ||
       session.mode !== 'payment' || session.currency !== quote.currency.toLowerCase() || session.amount_total !== quote.totalCents)
     return 'mismatch';

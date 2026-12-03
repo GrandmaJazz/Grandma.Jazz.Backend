@@ -95,3 +95,49 @@ test('FX provider caches a timestamped snapshot and fails safely without a key',
   await assert.rejects(invalid(), { status:503 });
   await assert.rejects(invalid(), { status:503 });
 });
+
+test('013 ships in baht at the domestic flat rate with one outer pack', async () => {
+  const { buildGarmentsQuote } = require('../src/services/garmentsPickupQuote');
+  const quote = await buildGarmentsQuote({ fulfillment: 'shipping', destinationCountry: 'Thailand',
+    orderItems: [{ garment: shirt, quantity: 1, packedItemGrams: 5, shippingCents: 0 }] }, 'customer', {
+    ...deps, getRates: undefined, loadGarmentShipping: async () => new Map([[shirt, { packedItemGrams: 290, approvedDestinations: ['Thailand'] }]]),
+  });
+  assert.equal(quote.shipping.packedWeightGrams, 490);
+  assert.equal(quote.shipping.shippingCents, 5000);
+  assert.equal(quote.totalCents, 105000);
+  const payment = pickupPaymentConfig(quote, 'order', 'https://www.grandmajazz.com');
+  assert.equal(payment.line_items.length, 2);
+  assert.equal(payment.line_items[1].price_data.unit_amount, 5000);
+  const order = { _id:'order', checkoutQuote:quote, checkoutSessionId:'cs_test_mock' };
+  const session = { id:'cs_test_mock', mode:'payment', metadata:payment.metadata, currency:'thb',
+    amount_total:105000, status:'complete', payment_status:'paid', payment_intent:'pi_mock' };
+  assert.equal(pickupSessionOutcome(session, order), 'paid');
+  assert.equal(pickupSessionOutcome({ ...session, metadata:{ ...payment.metadata, fulfillment:'cafe_pickup' } }, order), 'mismatch');
+});
+test('a mixed overseas basket uses one combined weight and the chosen currency for postage', async () => {
+  const { buildGarmentsQuote } = require('../src/services/garmentsPickupQuote');
+  const { defaultConfig, calculateShipping } = require('../src/services/checkoutQuote');
+  const config = { ...defaultConfig, reviewDueAt:'2027-01-01', internationalProductIds:[merch] };
+  const records = async () => new Map([[shirt, { packedItemGrams: 290, approvedDestinations: ['United Kingdom'] }]]);
+  const original = { fulfillment:'shipping', destinationCountry:'United Kingdom', currency:'GBP',
+    orderItems:[{ garment:shirt, quantity:1 }, { product:merch, quantity:2 }] };
+  const quote = await buildGarmentsQuote(original, 'customer', { ...deps, config, loadGarmentShipping:records });
+  assert.equal(quote.shipping.packedWeightGrams, 2490);
+  const { rateThb } = calculateShipping('United Kingdom', 2290, config, now);
+  assert.equal(quote.shipping.shippingCents, Math.round(rateThb * 100 * .8 / 32));
+  assert.equal(quote.totalCents, 2500 + 2 * 800 + quote.shipping.shippingCents);
+  assert(pickupPaymentConfig(quote, 'order', 'https://www.grandmajazz.com').line_items.every(x => x.price_data.currency === 'gbp'));
+  await assert.rejects(buildGarmentsQuote(original, 'customer', { ...deps, config: { ...config, reviewDueAt:'2026-11-19' },
+    loadGarmentShipping:records }), { status:503 });
+  await assert.rejects(buildGarmentsQuote(original, 'customer', { ...deps, config: { ...config, internationalProductIds:[] },
+    loadGarmentShipping:records }), { status:400 });
+});
+test('unweighed pieces and unapproved destinations cannot enter paid shipping', async () => {
+  const { buildGarmentsQuote } = require('../src/services/garmentsPickupQuote');
+  const order = { fulfillment:'shipping', destinationCountry:'Thailand', orderItems:[{ garment:shirt, quantity:1 }] };
+  await assert.rejects(buildGarmentsQuote(order, 'customer', deps), { status:503 });
+  await assert.rejects(buildGarmentsQuote(order, 'customer', { ...deps, loadGarmentShipping:async () => new Map() }), { status:409 });
+  await assert.rejects(buildGarmentsQuote(order, 'customer', { ...deps, loadGarmentShipping:async () => new Map([
+    [shirt,{ packedItemGrams:290, approvedDestinations:[] }],
+  ]) }), { status:400 });
+});
