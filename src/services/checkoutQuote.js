@@ -52,7 +52,7 @@ function calculateShipping(country, productWeightGrams, config = defaultConfig, 
 }
 
 // Only IDs and quantities are accepted as cart input. Everything chargeable is reloaded.
-async function buildQuote(input, userId, { findProducts, findDiscount, hasPaidOrder, config = defaultConfig, now } = {}) {
+async function buildQuote(input, userId, { findProducts, findDiscount, hasPaidOrder, config = defaultConfig, now, pickupMerchandiseOnly = false } = {}) {
   if (!input || !Array.isArray(input.orderItems) || !input.orderItems.length || input.orderItems.length > 100)
     fail('Choose between 1 and 100 product lines.');
   const quantities = new Map();
@@ -84,11 +84,13 @@ async function buildQuote(input, userId, { findProducts, findDiscount, hasPaidOr
     return { product: id, name: size || colour ? `${product.name} · ${size || colour}` : product.name, ...(size ? { size } : {}), ...(colour ? { colour } : {}), quantity, price: Math.round(product.price * 100) / 100,
       weight: product.weight, image: product.images[colour ? COLOURS[id].indexOf(colour) : 0] || product.images[0] };
   });
-  if (input.destinationCountry !== 'Thailand' && config.internationalProductIds && orderItems.some(item => !config.internationalProductIds.includes(item.product))) {
+  if (!pickupMerchandiseOnly && input.destinationCountry !== 'Thailand' && config.internationalProductIds && orderItems.some(item => !config.internationalProductIds.includes(item.product))) {
     fail('This basket includes an item that needs a destination and contents check. Contact the shop before overseas delivery.');
   }
   const productWeightGrams = orderItems.reduce((sum, item) => sum + Math.ceil(item.weight * 1000) * item.quantity, 0);
-  const shipping = calculateShipping(input.destinationCountry, productWeightGrams, config, now);
+  const shipping = pickupMerchandiseOnly
+    ? { service: 'Café pickup', shippingCents: 0 }
+    : calculateShipping(input.destinationCountry, productWeightGrams, config, now);
   const subtotalCents = orderItems.reduce((sum, item) => sum + Math.round(item.price * 100) * item.quantity, 0);
   let discountCents = 0;
   let discountCode = null;
