@@ -2,7 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const {
-  garmentAvailability, setGarmentAvailability, getShippingConfig,
+  garmentAvailability, garmentsPreflight, setGarmentAvailability, getShippingConfig,
   quoteOrder,
   createOrder,
   checkPaymentStatus,
@@ -16,6 +16,7 @@ const {
 } = require('../controllers/orderController');
 const { protect, admin, completeProfile } = require('../middleware/authMiddleware');
 router.get('/garments-pilot', garmentAvailability);
+router.get('/garments-pilot/preflight', protect, admin, garmentsPreflight);
 router.put('/garments-pilot', protect, admin, setGarmentAvailability);
 router.get('/shipping-config', getShippingConfig);
 router.post('/quote', protect, quoteOrder);

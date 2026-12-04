@@ -14,7 +14,8 @@ const stripe = require('stripe')(stripeSecretKey);
 const mongoose = require('mongoose');
 const Stock = require('../models/GarmentStock');
 const Lock = require('../models/GarmentPurchaseLock');
-const { isGarmentsQuote, startPilotOrder, reconcilePilot } = require('./garmentsPilot');
+const { createGarmentRefresh } = require('./garmentReconciliationRefresh');
+const { PILOT, isGarmentsQuote, startPilotOrder, reconcilePilot } = require('./garmentsPilot');
 const Order = require('../models/Order');
 const Ticket = require('../models/Ticket');
 const Discount = require('../models/Discount');
@@ -38,6 +39,21 @@ const reconciliationDependencies = {
     await sendOrderConfirmationToCustomer(order);
   },
 };
+const hasLiveStripeKey = () => /^(sk|rk)_live_/.test(stripeSecretKey || '');
+const garmentsPilotConfigured = () => process.env.GARMENTS_013_PILOT === 'true' &&
+  (process.env.NODE_ENV !== 'production' || hasLiveStripeKey());
+const refreshGarmentHold = createGarmentRefresh({
+  findHeld: () => Stock.findOne({ _id: PILOT, state: 'held' }).select('order').lean(),
+  findOrder: id => Order.findById(id).select('checkoutSessionId').lean(),
+  retrieve: id => stripe.checkout.sessions.retrieve(id),
+  reconcile: session => reconcileOrderPayment(session, reconciliationDependencies),
+  warn: type => console.warn('GARMENTS stock refresh failed:', type),
+});
+const checkGarmentsMerchant = async () => {
+  if (!hasLiveStripeKey()) return { liveKey:false, chargesEnabled:false };
+  const account = await stripe.accounts.retrieve();
+  return { liveKey:true, chargesEnabled:account.charges_enabled === true, merchantCountry:account.country };
+};
 const lifecycleDependencies = {
   Order, stripe,
   get clientUrl() { return process.env.CLIENT_URL; },
@@ -48,7 +64,7 @@ const retryOrderCheckoutSession = (orderId, quote) => getOrderCheckoutSession(or
 const cancelCheckoutSession = orderId => cancelOrderCheckout(orderId, lifecycleDependencies);
 const createCheckoutSession = async (quote, userId, shippingAddress, contactPhone) => {
   const garments = isGarmentsQuote(quote);
-  if (garments && process.env.GARMENTS_013_PILOT !== 'true')
+  if (garments && !garmentsPilotConfigured())
     throw Object.assign(new Error('GARMENTS checkout is not open yet.'), { status: 503 });
   const details = {
     user: userId, orderItems: garments ? quote.orderItems.map(item => ({ ...item, price: item.unitMinor / 100 })) : quote.orderItems,
@@ -194,6 +210,7 @@ const handleWebhook = async (payload, signature) => {
 };
 
 module.exports = { 
+  garmentsPilotConfigured, refreshGarmentHold, checkGarmentsMerchant,
   createCheckoutSession,
   retryOrderCheckoutSession,
   cancelCheckoutSession,

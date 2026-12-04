@@ -4,7 +4,7 @@ const Order = require('../models/Order');
 const User = require('../models/User');
 const Product = require('../models/Product');
 const Discount = require('../models/Discount');
-const { createCheckoutSession, verifyPayment, retryOrderCheckoutSession, cancelCheckoutSession } = require('../services/stripeService');
+const { createCheckoutSession, verifyPayment, retryOrderCheckoutSession, cancelCheckoutSession, garmentsPilotConfigured, refreshGarmentHold, checkGarmentsMerchant } = require('../services/stripeService');
 const Stock = require('../models/GarmentStock');
 const { PILOT, includesGarments, isGarmentsQuote, pilotAddress, quotePilot, updatePilotStock } = require('../services/garmentsPilot');
 const { createFrankfurterRates } = require('../services/frankfurterRates');
@@ -20,15 +20,33 @@ const quoteDependencies = {
 const getRates = process.env.GARMENTS_FX_APP_ID
   ? createOpenExchangeRates({ appId: process.env.GARMENTS_FX_APP_ID })
   : createFrankfurterRates();
-const pilotEnabled = () => process.env.GARMENTS_013_PILOT === 'true';
+const pilotEnabled = garmentsPilotConfigured;
 const quoteFor = (input, userId) => includesGarments(input?.orderItems)
   ? quotePilot(input, userId, { ...quoteDependencies, Stock, getRates, enabled: pilotEnabled() })
   : buildQuote(input, userId, quoteDependencies);
 
 const garmentAvailability = asyncHandler(async (req, res) => {
   const enabled = pilotEnabled();
-  const stock = enabled ? await Stock.findById(PILOT).select('state').lean() : null;
+  let stock = enabled ? await Stock.findById(PILOT).select('state').lean() : null;
+  if (stock?.state === 'held') {
+    // The buyer return and a configured webhook are fast paths. A new shop
+    // visit also checks an unresolved hold so expiry cannot strand it.
+    const refreshed = await new Promise(resolve => {
+      const limit = setTimeout(() => resolve(false), 1600);
+      void refreshGarmentHold().then(() => { clearTimeout(limit); resolve(true); });
+    });
+    if (refreshed) stock = await Stock.findById(PILOT).select('state').lean();
+  }
   res.set('Cache-Control', 'no-store').json({ enabled, available: stock?.state === 'available', sold: stock?.state === 'sold' });
+});
+const garmentsPreflight = asyncHandler(async (_req,res) => {
+  const results = await Promise.allSettled([
+    checkGarmentsMerchant(), getRates(), Stock.findById(PILOT).select('state').lean(),
+  ]);
+  const safeMerchant = results[0].status === 'fulfilled' ? results[0].value : null;
+  res.set('Cache-Control','no-store').json({ merchant:safeMerchant, ratesReady:results[1].status==='fulfilled',
+    stockReady:results[2].status==='fulfilled', stock:results[2].status==='fulfilled'?results[2].value?.state||'unconfirmed':null,
+    enabled:pilotEnabled() });
 });
 const setGarmentAvailability = asyncHandler(async (req, res) => {
   const state = await updatePilotStock(Stock, req.body?.state);
@@ -312,6 +330,7 @@ const cancelOrder = asyncHandler(async (req, res) => {
 
 module.exports = {
   garmentAvailability,
+  garmentsPreflight,
   setGarmentAvailability,
   getShippingConfig,
   quoteOrder,
