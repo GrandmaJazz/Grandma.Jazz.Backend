@@ -1,6 +1,6 @@
 # GARMENTS shared-cart staging
 
-This branch is not a deployable feature and exposes no new route. It is the first tested backend slice for the café-pickup and shipping lanes. It does not change default shipping quotes, the existing USD checkout, ticket payments, public availability, or the printed magazine.
+This branch is not a deployable feature and is not enabled on production. It now includes gated API and inventory wiring for the café-pickup and Thailand shipping lanes. It does not change default shipping quotes, the existing USD checkout, ticket payments, public availability, or the printed magazine.
 
 - Unit prices use canonical baht minor units for GARMENTS. The normal product records remain authoritative in USD for Grandma Jazz merchandise. A trusted server-supplied, timestamped USD-base exchange-rate snapshot converts the entire mixed order to the customer's selected THB, USD or GBP. Missing or stale rates fail closed. GARMENTS-only THB needs no FX provider.
 - Compute integer minor units and freeze the selected currency, quote fingerprint, totals and rate snapshot. Stripe uses the same currency for all lines and coupons, with automatic currency switching disabled. Preserve the agreed amount in webhooks and retries.
@@ -23,3 +23,11 @@ The provider adapter targets [Open Exchange Rates](https://docs.openexchangerate
 ## Edition 013 Thailand pilot (approved Dec 4)
 
 A trusted record with `domesticFlatPilot: true` and Thailand approved permits one Edition 013 piece, alone or with ordinary merchandise, under existing ฿50 flat domestic postage without a measured weight. Other editions and overseas destinations do not get this exception. The quote indicates actual dispatch weight is needed and does not contain an estimated weight; weigh the finished parcel at drop-off and check carrier limits. The 750 g example is synthetic test data only. This change is not a checkout release.
+
+## Integration and release checkpoints
+
+- Keep `GARMENTS_013_PILOT` off in production until acceptance. Set it only in a disposable staging environment using Stripe sandbox credentials, its own verified webhook endpoint, a replica-set database, and a server-side `GARMENTS_FX_APP_ID` from Open Exchange Rates. No FX key belongs in the site or source control. Postage needs an approved shipping address and dispatch weight at carrier drop-off; no weight estimate is sent to the carrier.
+- The admin Orders page exposes the pilot inventory control only where the pilot is enabled. Activate stock only after verifying the physical shirt in the café. Withdraw it before taking it offline; record café sales against the same stock before handing it over. The paid-order and stock updates are transactional. Card Checkout alone is enabled; signed completion and expiry plus browser return and explicit cancellation are reconciled.
+- A timed-out Stripe create must be resumed from Orders instead of starting a separate hold. If Stripe's result cannot be established, keep the stock held and reconcile manually. Do not reopen it based on elapsed time alone. A canceled or expired checkout needs a fresh basket quote.
+- Local Mongo replica integration test (disposable port 27997): `GARMENTS_LOCAL_REPLICA=1 node --test tests/garmentsPilotReplica.test.js`. It uses signed Stripe fixtures, not a real Stripe account. Run actual sandbox payment, signed webhook delivery, expiry, cancellation and receipt verification in the supported currencies before main. Check a competing buyer and an offline sale against the same stock, plus a normal USD merchandise payment.
+- Enable the pilot only after matching frontend and embedded reader builds and backend deployment are verified and staff can see the same inventory state. Leave the production flag off on any release issue. Do not remove payment verification/reconciliation while a GARMENTS order can still settle. Overseas shipping remains out of this pilot.

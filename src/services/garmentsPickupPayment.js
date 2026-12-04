@@ -39,7 +39,7 @@ async function createGarmentsPickupSession(stripe, quote, orderId, clientUrl, at
     }, { idempotencyKey: `${attemptKey}:coupon` });
     config.discounts = [{ coupon: coupon.id }];
   }
-  return stripe.checkout.sessions.create(config, { idempotencyKey: attemptKey });
+  return stripe.checkout.sessions.create(config, { idempotencyKey: attemptKey, apiVersion: '2024-11-20.acacia' });
 }
 
 function pickupSessionOutcome(session, order) {

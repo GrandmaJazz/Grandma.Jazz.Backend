@@ -5,6 +5,9 @@ const User = require('../models/User');
 const Product = require('../models/Product');
 const Discount = require('../models/Discount');
 const { createCheckoutSession, verifyPayment, retryOrderCheckoutSession, cancelCheckoutSession } = require('../services/stripeService');
+const Stock = require('../models/GarmentStock');
+const { PILOT, includesGarments, isGarmentsQuote, pilotAddress, quotePilot, updatePilotStock } = require('../services/garmentsPilot');
+const { createOpenExchangeRates } = require('../services/openExchangeRates');
 const { ORDER_STATUS } = require('../config/constants');
 
 const { buildQuote, assertQuoteAccepted, defaultConfig } = require('../services/checkoutQuote');
@@ -13,7 +16,21 @@ const quoteDependencies = {
   findDiscount: code => Discount.findOne({ code }),
   hasPaidOrder: user => Order.exists({ user, isPaid: true }),
 };
-const quoteFor = (input, userId) => buildQuote(input, userId, quoteDependencies);
+const getRates = createOpenExchangeRates({ appId: process.env.GARMENTS_FX_APP_ID });
+const pilotEnabled = () => process.env.GARMENTS_013_PILOT === 'true';
+const quoteFor = (input, userId) => includesGarments(input?.orderItems)
+  ? quotePilot(input, userId, { ...quoteDependencies, Stock, getRates, enabled: pilotEnabled() })
+  : buildQuote(input, userId, quoteDependencies);
+
+const garmentAvailability = asyncHandler(async (req, res) => {
+  const enabled = pilotEnabled();
+  const stock = enabled ? await Stock.findById(PILOT).select('state').lean() : null;
+  res.set('Cache-Control', 'no-store').json({ enabled, available: stock?.state === 'available', sold: stock?.state === 'sold' });
+});
+const setGarmentAvailability = asyncHandler(async (req, res) => {
+  const state = await updatePilotStock(Stock, req.body?.state);
+  res.set('Cache-Control', 'no-store').json({ state });
+});
 
 const getShippingConfig = (req, res) => {
   res.set('Cache-Control', 'no-store').json({ success: true,
@@ -29,7 +46,8 @@ const quoteOrder = asyncHandler(async (req, res) => {
 });
 const createOrder = asyncHandler(async (req, res) => {
   const { shippingAddress, quoteId } = req.body;
-  if (typeof shippingAddress !== 'string' || !shippingAddress.trim() || shippingAddress.length > 2000) {
+  const garments = includesGarments(req.body?.orderItems);
+  if (!garments && (typeof shippingAddress !== 'string' || !shippingAddress.trim() || shippingAddress.length > 2000)) {
     res.status(400);
     throw new Error('Enter a shipping address of at most 2,000 characters.');
   }
@@ -40,9 +58,9 @@ const createOrder = asyncHandler(async (req, res) => {
   }
   const quote = await quoteFor(req.body, req.user._id);
   assertQuoteAccepted(quote, quoteId);
-  const { session, order } = await createCheckoutSession(quote, req.user._id, shippingAddress.trim(), user.phone);
+  const { session, order } = await createCheckoutSession(quote, req.user._id, garments ? pilotAddress(req.body) : shippingAddress.trim(), user.phone);
   res.status(201).json({ success: true, sessionId: session.id, sessionUrl: session.url,
-    order: { _id: order._id, totalAmount: order.totalAmount, shippingCost: order.shippingCost, status: order.status } });
+    order: { _id: order._id, totalAmount: order.totalAmount, shippingCost: order.shippingCost, currency: order.currency || 'USD', status: order.status } });
 });
 
 // @desc    ตรวจสอบสถานะการชำระเงิน
@@ -144,6 +162,11 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
   const order = await Order.findById(req.params.id);
   
   if (order) {
+    if (isGarmentsQuote(order.checkoutQuote)) {
+      if (!order.isPaid || ![ORDER_STATUS.SHIPPED, ORDER_STATUS.DELIVERED].includes(status) ||
+          (status === ORDER_STATUS.SHIPPED && order.fulfillment !== 'shipping'))
+        throw Object.assign(new Error('GARMENTS orders must be paid through checkout before fulfillment.'), { status: 409 });
+    }
     // อัปเดตสถานะ
     order.status = status;
     
@@ -185,6 +208,8 @@ const updateTrackingNumber = asyncHandler(async (req, res) => {
   const order = await Order.findById(req.params.id);
   
   if (order) {
+    if (isGarmentsQuote(order.checkoutQuote) && (!order.isPaid || order.fulfillment !== 'shipping'))
+      throw Object.assign(new Error('Only paid shipping orders can receive tracking.'), { status: 409 });
     // อัปเดต tracking number
     order.trackingNumber = trackingNumber;
     
@@ -235,7 +260,7 @@ const retryPayment = asyncHandler(async (req, res) => {
     res.status(409);
     throw new Error('Please start a new checkout to review current prices and shipping.');
   }
-  const quote = await quoteFor({ orderItems: order.orderItems.map(item => ({
+  const quote = isGarmentsQuote(order.checkoutQuote) ? order.checkoutQuote : await quoteFor({ orderItems: order.orderItems.map(item => ({
     product: String(item.product), quantity: item.quantity, ...(item.size ? { size: item.size } : {}) })),
     destinationCountry: order.destinationCountry, discountCode: order.discountCode }, req.user._id);
   assertQuoteAccepted(quote, order.checkoutQuote.quoteId);
@@ -283,6 +308,8 @@ const cancelOrder = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
+  garmentAvailability,
+  setGarmentAvailability,
   getShippingConfig,
   quoteOrder,
   createOrder,

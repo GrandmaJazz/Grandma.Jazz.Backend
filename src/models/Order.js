@@ -6,8 +6,10 @@ const orderItemSchema = mongoose.Schema({
   product: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Product',
-    required: true
+    required: function () { return this.source !== 'garments'; }
   },
+  source: { type: String, enum: ['grandma_jazz', 'garments'] },
+  garment: { type: String, required: function () { return this.source === 'garments'; } },
   name: {
     type: String,
     required: true
@@ -25,11 +27,11 @@ const orderItemSchema = mongoose.Schema({
   },
   image: {
     type: String,
-    required: true
+    required: function () { return this.source !== 'garments'; }
   },
   weight: {
     type: Number,
-    required: true
+    required: function () { return !this.source; }
   }
 });
 
@@ -58,6 +60,8 @@ const orderSchema = mongoose.Schema(
       required: true,
       min: 0
     },
+    currency: { type: String, enum: ['USD', 'GBP', 'THB'], default: 'USD' },
+    fulfillment: { type: String, enum: ['cafe_pickup', 'shipping'] },
     checkoutQuote: { type: mongoose.Schema.Types.Mixed },
     checkoutSessionId: { type: String },
     checkoutSessionAttempt: { type: Number, min: 1 },

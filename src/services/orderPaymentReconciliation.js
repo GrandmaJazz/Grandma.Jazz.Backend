@@ -1,3 +1,4 @@
+const { isGarmentsQuote } = require('./garmentsPilot');
 const { ORDER_STATUS } = require('../config/constants');
 
 const paymentError = (message, status = 409) => Object.assign(new Error(message), { status });
@@ -16,6 +17,10 @@ async function reconcileOrderPayment(session, dependencies, requestingUserId) {
   // omit this argument only after Stripe signature verification.
   if (requestingUserId !== undefined && ownerId(order.user) !== ownerId(requestingUserId)) {
     throw paymentError('You cannot verify payment for this order.', 403);
+  }
+  if (isGarmentsQuote(order.checkoutQuote)) {
+    if (typeof dependencies.reconcileGarments !== 'function') throw paymentError('GARMENTS reconciliation is not configured.', 503);
+    return dependencies.reconcileGarments(session, order);
   }
   if (session.payment_status !== 'paid') return { success: false };
 

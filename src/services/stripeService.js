@@ -11,6 +11,10 @@ if (!stripeSecretKey || stripeSecretKey === 'your_stripe_secret_key' || stripeSe
 }
 
 const stripe = require('stripe')(stripeSecretKey);
+const mongoose = require('mongoose');
+const Stock = require('../models/GarmentStock');
+const Lock = require('../models/GarmentPurchaseLock');
+const { isGarmentsQuote, startPilotOrder, reconcilePilot } = require('./garmentsPilot');
 const Order = require('../models/Order');
 const Ticket = require('../models/Ticket');
 const Discount = require('../models/Discount');
@@ -21,7 +25,10 @@ const { sendOrderNotificationToAdmins, sendOrderConfirmationToCustomer } = requi
 const { getOrderCheckoutSession, cancelOrderCheckout } = require('./checkoutSessionLifecycle');
 const { reconcileOrderPayment } = require('./orderPaymentReconciliation');
 const { reconcileTicketPayment } = require('./ticketPaymentReconciliation');
+const garmentsDependencies = { Order, Discount, Stock, Lock,
+  transaction: action => mongoose.connection.transaction(action), };
 const reconciliationDependencies = {
+  reconcileGarments: (session, order) => reconcilePilot(session, order, garmentsDependencies),
   Order, Discount,
   // Customer email setup remains deferred; do not enable it as part of payment
   // verification. Existing transport functions are used only on explicit opt-in.
@@ -34,18 +41,32 @@ const reconciliationDependencies = {
 const lifecycleDependencies = {
   Order, stripe,
   get clientUrl() { return process.env.CLIENT_URL; },
+  onGarmentsLifecycle: session => reconcileOrderPayment(session, reconciliationDependencies),
   onPaid: session => reconcileOrderPayment(session, reconciliationDependencies),
 };
 const retryOrderCheckoutSession = (orderId, quote) => getOrderCheckoutSession(orderId, quote, lifecycleDependencies);
 const cancelCheckoutSession = orderId => cancelOrderCheckout(orderId, lifecycleDependencies);
 const createCheckoutSession = async (quote, userId, shippingAddress, contactPhone) => {
-  const order = await Order.create({
-    user: userId, orderItems: quote.orderItems, shippingAddress, contactPhone,
+  const garments = isGarmentsQuote(quote);
+  if (garments && process.env.GARMENTS_013_PILOT !== 'true')
+    throw Object.assign(new Error('GARMENTS checkout is not open yet.'), { status: 503 });
+  const details = {
+    user: userId, orderItems: garments ? quote.orderItems.map(item => ({ ...item, price: item.unitMinor / 100 })) : quote.orderItems,
+    ...(garments ? { currency: quote.currency, fulfillment: quote.fulfillment } : {}),
+    shippingAddress, contactPhone,
     destinationCountry: quote.destinationCountry, shippingCost: quote.shipping.shippingCents / 100,
     discountCode: quote.discountCode, discountAmount: quote.discountCents / 100,
     totalAmount: quote.totalCents / 100, checkoutQuote: quote, status: ORDER_STATUS.PENDING, checkoutSessionAttempt: 1,
-  });
-  return getOrderCheckoutSession(order._id, quote, lifecycleDependencies);
+  };
+  const order = garments ? await startPilotOrder(details, garmentsDependencies) : await Order.create(details);
+  try {
+    return await getOrderCheckoutSession(order._id, quote, lifecycleDependencies);
+  } catch (err) {
+    // The pending, owner-checked order is the recovery path for a payment call
+    // whose outcome is unknown. A second submission must not create a new hold.
+    if (garments) throw Object.assign(new Error('Payment could not be opened. Use Orders to retry the existing checkout.'), { status: err.status || 503 });
+    throw err;
+  }
 };
 
 const createTicketCheckoutSession = async (ticketId, userId) => {
@@ -161,6 +182,10 @@ const handleWebhook = async (payload, signature) => {
       }
     }
     
+    if (event.type === 'checkout.session.expired' && event.data.object.metadata?.type === 'order' &&
+        ['shipping', 'cafe_pickup'].includes(event.data.object.metadata.fulfillment)) {
+      await reconcileOrderPayment(event.data.object, reconciliationDependencies);
+    }
     return { received: true };
   } catch (error) {
     console.error('Webhook processing failed:', error.type || error.name);
