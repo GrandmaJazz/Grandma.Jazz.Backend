@@ -39,14 +39,14 @@ test('real Mongo replica: shared basket, concurrent buyers, signed Stripe fixtur
     admin(req, res, next) { if (req.headers.authorization !== 'Bearer admin') return res.sendStatus(403); next(); },
     completeProfile(_req, _res, next) { next(); },
   } };
-  const fxPath = require.resolve('../src/services/openExchangeRates');
+  const fxPath = require.resolve('../src/services/frankfurterRates');
   require.cache[fxPath] = { id:fxPath, filename:fxPath, loaded:true, exports:{
-    createOpenExchangeRates: () => async () => ({ base:'USD', timestamp:Math.floor(Date.now()/1000), rates:{THB:32,GBP:0.8} }),
+    createFrankfurterRates: () => async () => ({ base:'USD', timestamp:Math.floor(Date.now()/1000), rates:{THB:32,GBP:0.8} }),
   } };
   // Freeze the fixture timestamp so quote recomputation is deterministic.
   const fx = require(fxPath);
   const snapshot = { base:'USD', timestamp:Math.floor(Date.now()/1000), rates:{THB:32,GBP:.8} };
-  fx.createOpenExchangeRates = () => async () => snapshot;
+  fx.createFrankfurterRates = () => async () => snapshot;
   const notify = require.resolve('../src/services/emailService');
   require.cache[notify] = {id:notify,filename:notify,loaded:true,exports:{
     sendOrderNotificationToAdmins: () => assert.fail('Unexpected email'),

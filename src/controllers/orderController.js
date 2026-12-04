@@ -7,6 +7,7 @@ const Discount = require('../models/Discount');
 const { createCheckoutSession, verifyPayment, retryOrderCheckoutSession, cancelCheckoutSession } = require('../services/stripeService');
 const Stock = require('../models/GarmentStock');
 const { PILOT, includesGarments, isGarmentsQuote, pilotAddress, quotePilot, updatePilotStock } = require('../services/garmentsPilot');
+const { createFrankfurterRates } = require('../services/frankfurterRates');
 const { createOpenExchangeRates } = require('../services/openExchangeRates');
 const { ORDER_STATUS } = require('../config/constants');
 
@@ -16,7 +17,9 @@ const quoteDependencies = {
   findDiscount: code => Discount.findOne({ code }),
   hasPaidOrder: user => Order.exists({ user, isPaid: true }),
 };
-const getRates = createOpenExchangeRates({ appId: process.env.GARMENTS_FX_APP_ID });
+const getRates = process.env.GARMENTS_FX_APP_ID
+  ? createOpenExchangeRates({ appId: process.env.GARMENTS_FX_APP_ID })
+  : createFrankfurterRates();
 const pilotEnabled = () => process.env.GARMENTS_013_PILOT === 'true';
 const quoteFor = (input, userId) => includesGarments(input?.orderItems)
   ? quotePilot(input, userId, { ...quoteDependencies, Stock, getRates, enabled: pilotEnabled() })
