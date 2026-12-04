@@ -16,6 +16,10 @@ The provider adapter targets [Open Exchange Rates](https://docs.openexchangerate
 ## Shipping (approved Dec 3)
 
 - Café pickup remains available. A shipped mixed order uses one combined parcel and one packaging allowance; postage is priced in baht by the existing authoritative rate calculator and converted with the same snapshot as the basket. Existing merchandise-only checkout is unchanged.
-- Only trusted stock/shipping records can supply `packedItemGrams` (piece including any individual wrap, excluding the shared outer mailer) and `approvedDestinations`. Start with physically confirming Edition 013 and weighing it at the café. Never infer a weight from an image or accept a client-supplied weight.
+- Only trusted stock/shipping records can supply `packedItemGrams` (piece including any individual wrap, excluding the shared outer mailer) and `approvedDestinations`. Physically confirm Edition 013 and share online and café stock. Never infer a weight from an image or accept a client-supplied weight.
 - The store's overseas rate review expired on 2026-11-19. No overseas rate has been reapproved here. Verify current carrier rates and used-clothing acceptance by destination before enabling the corresponding records. Never roll the review date forward without revalidation. The existing Thai domestic flat rate is not an overseas tariff.
 - Bind a normalized shipping address and destination to the accepted order before starting Stripe. Use the address from the order, not another address entered after the quote. Stripe receives one postage line in the selected currency. Do not fulfill until payment and inventory claims reconcile together. Keep pickup and shipping information distinct in staff fulfillment and the buyer receipt.
+
+## Edition 013 Thailand pilot (approved Dec 4)
+
+A trusted record with `domesticFlatPilot: true` and Thailand approved permits one Edition 013 piece, alone or with ordinary merchandise, under existing ฿50 flat domestic postage without a measured weight. Other editions and overseas destinations do not get this exception. The quote indicates actual dispatch weight is needed and does not contain an estimated weight; weigh the finished parcel at drop-off and check carrier limits. The 750 g example is synthetic test data only. This change is not a checkout release.

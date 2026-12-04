@@ -1,5 +1,5 @@
 const { createHash } = require('node:crypto');
-const { buildQuote, calculateShipping, defaultConfig, CheckoutError } = require('./checkoutQuote');
+const { buildQuote, calculateShipping, validateConfig, defaultConfig, CheckoutError } = require('./checkoutQuote');
 const { currencyChoices, makeUsdFxSnapshot, convertMinor } = require('./checkoutFx');
 
 // Published editorial selections. Commercial availability must still come
@@ -17,6 +17,10 @@ const catalogue = new Map([
   ["edition-0d2760c0", Object.freeze({ edition: "012", name: "Blue knit vest", unitMinor: 150000 })],
   ["edition-141715bd", Object.freeze({ edition: "013", name: "Light-blue short-sleeve shirt", unitMinor: 100000 })],
 ]);
+const DOMESTIC_PILOT_EDITION = 'edition-141715bd';
+// Keep capacity for the unweighed shirt in a mixed parcel. This is not a
+// measured or declared weight; staff weigh the finished parcel before dispatch.
+const PILOT_RESERVED_CAPACITY_GRAMS = 2000;
 const reject = (message, status = 400) => { throw new CheckoutError(message, status); };
 
 async function buildGarmentsQuote(input, userId, dependencies = {}) {
@@ -56,8 +60,15 @@ async function buildGarmentsQuote(input, userId, dependencies = {}) {
     if (destinationCountry !== 'Thailand' && shop?.orderItems.some(item =>
       !config.internationalProductIds?.includes(item.product)))
       reject('This basket needs a destination and contents check. Contact the shop before overseas delivery.');
+    let requiresDispatchWeight = false;
     for (const slug of garments) {
       const record = shippingRecords.get(slug);
+      if (record && record.packedItemGrams == null && record.domesticFlatPilot === true &&
+          slug === DOMESTIC_PILOT_EDITION && garments.size === 1 && destinationCountry === 'Thailand' &&
+          Array.isArray(record.approvedDestinations) && record.approvedDestinations.includes('Thailand')) {
+        requiresDispatchWeight = true;
+        continue;
+      }
       if (!Number.isSafeInteger(record?.packedItemGrams) || record.packedItemGrams <= 0)
         reject('A GARMENTS piece needs a confirmed packed weight before it can ship.', 409);
       if (!Array.isArray(record.approvedDestinations) || !record.approvedDestinations.includes(destinationCountry))
@@ -66,7 +77,16 @@ async function buildGarmentsQuote(input, userId, dependencies = {}) {
       // calculator adds one shared outer packaging allowance per shipment.
       weightGrams += record.packedItemGrams;
     }
-    postage = calculateShipping(destinationCountry, weightGrams, config, dependencies.now);
+    if (requiresDispatchWeight) {
+      validateConfig(config);
+      // Use the existing rate calculator for country enablement and capacity.
+      // The pilot capacity is never written to the quote as a parcel weight.
+      const domestic = calculateShipping('Thailand', weightGrams + PILOT_RESERVED_CAPACITY_GRAMS, config, dependencies.now);
+      postage = { service: domestic.service, rateVersion: domestic.rateVersion, rateThb: domestic.rateThb,
+        packedWeightGrams: null, bracketGrams: null, requiresDispatchWeight: true };
+    } else {
+      postage = calculateShipping(destinationCountry, weightGrams, config, dependencies.now);
+    }
   }
   const needsFx = currency !== 'THB' || merchandise.length > 0;
   if (needsFx && typeof dependencies.getRates !== 'function') reject('Exchange rates are unavailable.', 503);
@@ -87,7 +107,8 @@ async function buildGarmentsQuote(input, userId, dependencies = {}) {
   const discountCents = shop?.discountCents ? Math.min(merchandiseSubtotal, convert(shop.discountCents)) : 0;
   const shipping = postage
     ? { service: postage.service, rateVersion: postage.rateVersion, packedWeightGrams: postage.packedWeightGrams,
-      bracketGrams: postage.bracketGrams, baseCurrency: 'THB', baseMinor: postage.rateThb * 100,
+      bracketGrams: postage.bracketGrams, ...(postage.requiresDispatchWeight ? { requiresDispatchWeight: true } : {}),
+      baseCurrency: 'THB', baseMinor: postage.rateThb * 100,
       shippingCents: convert(postage.rateThb * 100, 'THB') }
     : { service: 'Café pickup', shippingCents: 0 };
   const quote = {
