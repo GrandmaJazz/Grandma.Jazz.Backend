@@ -34,10 +34,10 @@ async function quotePilot(body, userId, dependencies) {
   return { ...quote, quoteId };
 }
 
-async function startPilotOrder(document, { transaction, Stock, Lock, Order }) {
+async function startPilotOrder(document, { transaction, Stock, Lock, Order, requirePilotOpen = false }) {
   return transaction(async tx => {
     const [order] = await Order.create([document], { session: tx });
-    const claimed = await Stock.updateOne({ _id: PILOT, state: 'available' },
+    const claimed = await Stock.updateOne({ _id: PILOT, state: 'available', ...(requirePilotOpen ? { pilotOpen: true } : {}) },
       { $set: { state: 'held', order: order._id } }, { session: tx });
     if (claimed.modifiedCount !== 1) fail('Edition 013 is already held or sold.');
     await claimGarments(Lock, order, tx);

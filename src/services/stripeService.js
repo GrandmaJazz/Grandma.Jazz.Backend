@@ -40,8 +40,11 @@ const reconciliationDependencies = {
   },
 };
 const hasLiveStripeKey = () => /^(sk|rk)_live_/.test(stripeSecretKey || '');
-const garmentsPilotConfigured = () => process.env.GARMENTS_013_PILOT === 'true' &&
-  (process.env.NODE_ENV !== 'production' || hasLiveStripeKey());
+const garmentsPilotConfigured = async () => {
+  if (process.env.GARMENTS_013_PILOT === 'false') return false;
+  if (process.env.NODE_ENV !== 'production' && process.env.GARMENTS_013_PILOT === 'true') return true;
+  return hasLiveStripeKey() && !!await Stock.exists({ _id: PILOT, pilotOpen: true });
+};
 const refreshGarmentHold = createGarmentRefresh({
   findHeld: () => Stock.findOne({ _id: PILOT, state: 'held' }).select('order').lean(),
   findOrder: id => Order.findById(id).select('checkoutSessionId').lean(),
@@ -64,7 +67,7 @@ const retryOrderCheckoutSession = (orderId, quote) => getOrderCheckoutSession(or
 const cancelCheckoutSession = orderId => cancelOrderCheckout(orderId, lifecycleDependencies);
 const createCheckoutSession = async (quote, userId, shippingAddress, contactPhone) => {
   const garments = isGarmentsQuote(quote);
-  if (garments && !garmentsPilotConfigured())
+  if (garments && !await garmentsPilotConfigured())
     throw Object.assign(new Error('GARMENTS checkout is not open yet.'), { status: 503 });
   const details = {
     user: userId, orderItems: garments ? quote.orderItems.map(item => ({ ...item, price: item.unitMinor / 100 })) : quote.orderItems,
@@ -74,7 +77,8 @@ const createCheckoutSession = async (quote, userId, shippingAddress, contactPhon
     discountCode: quote.discountCode, discountAmount: quote.discountCents / 100,
     totalAmount: quote.totalCents / 100, checkoutQuote: quote, status: ORDER_STATUS.PENDING, checkoutSessionAttempt: 1,
   };
-  const order = garments ? await startPilotOrder(details, garmentsDependencies) : await Order.create(details);
+  const order = garments ? await startPilotOrder(details, { ...garmentsDependencies,
+    requirePilotOpen: process.env.NODE_ENV === 'production' || process.env.GARMENTS_013_PILOT !== 'true' }) : await Order.create(details);
   try {
     return await getOrderCheckoutSession(order._id, quote, lifecycleDependencies);
   } catch (err) {

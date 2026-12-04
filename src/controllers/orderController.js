@@ -20,13 +20,13 @@ const quoteDependencies = {
 const getRates = process.env.GARMENTS_FX_APP_ID
   ? createOpenExchangeRates({ appId: process.env.GARMENTS_FX_APP_ID })
   : createFrankfurterRates();
-const pilotEnabled = garmentsPilotConfigured;
-const quoteFor = (input, userId) => includesGarments(input?.orderItems)
-  ? quotePilot(input, userId, { ...quoteDependencies, Stock, getRates, enabled: pilotEnabled() })
+const pilotEnabled = async () => (await garmentsPilotConfigured());
+const quoteFor = async (input, userId) => includesGarments(input?.orderItems)
+  ? quotePilot(input, userId, { ...quoteDependencies, Stock, getRates, enabled: await pilotEnabled() })
   : buildQuote(input, userId, quoteDependencies);
 
 const garmentAvailability = asyncHandler(async (req, res) => {
-  const enabled = pilotEnabled();
+  const enabled = await pilotEnabled();
   let stock = enabled ? await Stock.findById(PILOT).select('state').lean() : null;
   if (stock?.state === 'held') {
     // The buyer return and a configured webhook are fast paths. A new shop
@@ -46,7 +46,20 @@ const garmentsPreflight = asyncHandler(async (_req,res) => {
   const safeMerchant = results[0].status === 'fulfilled' ? results[0].value : null;
   res.set('Cache-Control','no-store').json({ merchant:safeMerchant, ratesReady:results[1].status==='fulfilled',
     stockReady:results[2].status==='fulfilled', stock:results[2].status==='fulfilled'?results[2].value?.state||'unconfirmed':null,
-    enabled:pilotEnabled() });
+    enabled:await pilotEnabled() });
+});
+const setGarmentsCheckoutEnabled = asyncHandler(async (req,res) => {
+  if (typeof req.body?.enabled !== 'boolean') throw Object.assign(new Error('Choose open or paused.'),{status:400});
+  const enabled = req.body.enabled;
+  if (enabled) {
+    if (process.env.GARMENTS_013_PILOT === 'false') throw Object.assign(new Error('Checkout is paused in server settings.'),{status:409});
+    const [merchant] = await Promise.all([checkGarmentsMerchant(), getRates()]);
+    if (!merchant.liveKey || !merchant.chargesEnabled || merchant.merchantCountry !== 'TH')
+      throw Object.assign(new Error('Grandma Jazz’s Thailand Stripe card payments are not ready.'),{status:409});
+  }
+  const result = await Stock.updateOne({ _id:PILOT, ...(enabled ? {state:'available'} : {}) }, { $set:{pilotOpen:enabled} });
+  if (result.matchedCount !== 1) throw Object.assign(new Error('Confirm Edition 013 is available at the café first.'),{status:409});
+  res.set('Cache-Control','no-store').json({enabled:await pilotEnabled()});
 });
 const setGarmentAvailability = asyncHandler(async (req, res) => {
   const state = await updatePilotStock(Stock, req.body?.state);
@@ -332,6 +345,7 @@ module.exports = {
   garmentAvailability,
   garmentsPreflight,
   setGarmentAvailability,
+  setGarmentsCheckoutEnabled,
   getShippingConfig,
   quoteOrder,
   createOrder,
