@@ -14,6 +14,7 @@ function pickupPaymentConfig(quote, orderId, clientUrl) {
     throw Object.assign(new Error('Confirm a valid GARMENTS quote before payment.'), { status: 409 });
   const currency = quote.currency.toLowerCase();
   return {
+    ...(['th','ru'].includes(quote.language) ? { locale: quote.language } : {}),
     mode: 'payment', payment_method_types: ['card'], adaptive_pricing: { enabled: false },
     line_items: [...quote.orderItems.map(item => ({
       price_data: { currency, unit_amount: item.unitMinor, product_data: {

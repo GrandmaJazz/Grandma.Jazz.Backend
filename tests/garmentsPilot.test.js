@@ -65,3 +65,31 @@ test('confirmed payment commits the stock and order together; staff cannot sell 
   assert.equal(db.state, 'available');
   assert.equal(db.order.status, 'canceled');
 });
+
+test('additional currencies lock shipping and item amounts in the same card charge', async () => {
+  const now = new Date('2026-12-04T07:00:00Z');
+  const raw = { base:'USD', timestamp:Math.floor(+now / 1000),
+    rates:{THB:32,GBP:.8,AUD:1.5,HKD:7.8,AED:3.6725,RUB:80} };
+  const deps = {...qDeps, now, getRates: async () => raw};
+  for (const [currency, item, shipping] of [['AUD',4688,234],['HKD',24375,1219],['AED',11477,574]]) {
+    const input = {...body,currency,language:'ru'};
+    const quote = await quotePilot({...input,showRubleEstimate:true},'fixture',deps);
+    assert.equal(quote.quoteId,(await quotePilot(input,'fixture',deps)).quoteId);
+    assert.equal(quote.orderItems[0].unitMinor,item);
+    assert.equal(quote.shipping.shippingCents,shipping);
+    assert.equal(quote.totalCents,item+shipping);
+    const payment=pickupPaymentConfig(quote,'fixture','https://example.com');
+    assert.equal(payment.locale,'ru');
+    assert.deepEqual(payment.line_items.map(line=>[line.price_data.currency,line.price_data.unit_amount]),[[currency.toLowerCase(),item],[currency.toLowerCase(),shipping]]);
+    assert.equal(payment.adaptive_pricing.enabled,false);
+    assert.ok(quote.rubleEstimate.amountMinor > 260000 && quote.rubleEstimate.amountMinor < 265000);
+  }
+  await assert.rejects(quotePilot({...body,currency:'RUB'},'fixture',deps),{status:400});
+  const unavailable = await quotePilot({...body,showRubleEstimate:true},'fixture',{
+    ...deps,getRates:async()=>{throw Error('no rates')}});
+  assert.equal(unavailable.rubleEstimate,undefined);
+  assert.equal(unavailable.totalCents,105000);
+  const withEstimate = await quotePilot({...body,showRubleEstimate:true},'fixture',deps);
+  assert.equal(withEstimate.rubleEstimate.amountMinor,262500);
+  assert.equal(withEstimate.totalCents,105000);
+});

@@ -32,7 +32,7 @@ async function buildGarmentsQuote(input, userId, dependencies = {}) {
   const destinationCountry = fulfillment === 'shipping' ? input.destinationCountry : 'Thailand';
   if (typeof availableGarments !== 'function') reject('GARMENTS checkout availability is offline.', 503);
   const currency = input.currency ?? 'THB';
-  if (!currencyChoices.includes(currency)) reject('Choose Thai baht, US dollars or British pounds.');
+  if (!currencyChoices.includes(currency)) reject('Choose a supported payment currency.');
   const merchandise = [];
   const garments = new Set();
   for (const line of lines) {
@@ -90,7 +90,7 @@ async function buildGarmentsQuote(input, userId, dependencies = {}) {
   }
   const needsFx = currency !== 'THB' || merchandise.length > 0;
   if (needsFx && typeof dependencies.getRates !== 'function') reject('Exchange rates are unavailable.', 503);
-  const fx = needsFx ? makeUsdFxSnapshot(await dependencies.getRates(), dependencies.now ?? new Date()) : null;
+  const fx = needsFx ? makeUsdFxSnapshot(await dependencies.getRates(), dependencies.now ?? new Date(), ['USD','GBP','THB'].includes(currency) ? [] : [currency]) : null;
   const convert = (minor, from = 'USD') => convertMinor(minor, from, currency, fx);
   const orderItems = [
     ...(shop?.orderItems || []).map(({ price, weight, ...item }) => ({
@@ -113,6 +113,7 @@ async function buildGarmentsQuote(input, userId, dependencies = {}) {
     : { service: 'Café pickup', shippingCents: 0 };
   const quote = {
     currency, fulfillment, destinationCountry, orderItems, shipping, fx,
+    ...(['th','ru'].includes(input.language) ? { language: input.language } : {}),
     subtotalCents, discountCents, discountCode: shop?.discountCode || null,
     totalCents: subtotalCents - discountCents + shipping.shippingCents,
   };

@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto');
+const { makeUsdFxSnapshot, convertMinor } = require('./checkoutFx');
 const { buildGarmentsQuote } = require('./garmentsPickupQuote');
 const { claimGarments, settleGarmentClaims } = require('./garmentPurchaseClaims');
 const { pickupSessionOutcome } = require('./garmentsPickupPayment');
@@ -31,7 +32,14 @@ async function quotePilot(body, userId, dependencies) {
   if (quote.orderItems.length + (quote.fulfillment === 'shipping' ? 1 : 0) > 100)
     fail('Please reduce the number of lines in this basket before checkout.', 400);
   const quoteId = createHash('sha256').update(JSON.stringify([quote.quoteId, address])).digest('hex');
-  return { ...quote, quoteId };
+  let rubleEstimate;
+  if (body.showRubleEstimate === true && typeof dependencies.getRates === 'function') {
+    try {
+      const snapshot = makeUsdFxSnapshot(await dependencies.getRates(), dependencies.now ?? new Date(), [quote.currency, 'RUB']);
+      rubleEstimate = { amountMinor: convertMinor(quote.totalCents, quote.currency, 'RUB', snapshot), published: snapshot.published?.RUB || snapshot.asOf.slice(0, 10) };
+    } catch { /* An unavailable estimate never changes or blocks the payment. */ }
+  }
+  return { ...quote, quoteId, ...(rubleEstimate ? { rubleEstimate } : {}) };
 }
 
 async function startPilotOrder(document, { transaction, Stock, Lock, Order, requirePilotOpen = false }) {

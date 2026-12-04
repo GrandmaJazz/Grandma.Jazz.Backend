@@ -1,4 +1,4 @@
-const { makeUsdFxSnapshot } = require('./checkoutFx');
+const { makeUsdFxSnapshot, rateChoices } = require('./checkoutFx');
 
 // The key is supplied at runtime, never passed to the buyer or logged.
 // A short cache avoids making every cart view a provider request.
@@ -11,12 +11,12 @@ function createOpenExchangeRates({ appId, fetchImpl = fetch, now = () => new Dat
       try {
         if (typeof appId !== 'string' || !/^[a-z0-9_-]{16,100}$/i.test(appId)) throw new Error('FX provider not configured');
         const endpoint = new URL('https://openexchangerates.org/api/latest.json');
-        endpoint.search = new URLSearchParams({ app_id: appId, symbols: 'USD,GBP,THB' }).toString();
+        endpoint.search = new URLSearchParams({ app_id: appId, symbols: ['USD', ...rateChoices].join(',') }).toString();
         const response = await fetchImpl(endpoint, { signal: AbortSignal.timeout(3500), headers: { Accept: 'application/json' }, redirect: 'error' });
         if (!response.ok) throw new Error('FX provider returned an error');
         const raw = await response.json();
         makeUsdFxSnapshot(raw, now());
-        const safe = Object.freeze({ base: raw.base, timestamp: raw.timestamp, rates: Object.freeze({ USD: 1, GBP: raw.rates.GBP, THB: raw.rates.THB }) });
+        const safe = Object.freeze({ base: raw.base, timestamp: raw.timestamp, rates: Object.freeze({ USD: 1, ...Object.fromEntries(rateChoices.map(code => [code, raw.rates[code]])) }) });
         cached = { raw: safe, until: now().getTime() + cacheMs };
         return safe;
       } catch {

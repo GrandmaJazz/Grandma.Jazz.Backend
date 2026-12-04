@@ -60,7 +60,7 @@ const orderSchema = mongoose.Schema(
       required: true,
       min: 0
     },
-    currency: { type: String, enum: ['USD', 'GBP', 'THB'], default: 'USD' },
+    currency: { type: String, enum: ['USD', 'GBP', 'THB', 'AUD', 'HKD', 'AED'], default: 'USD' },
     fulfillment: { type: String, enum: ['cafe_pickup', 'shipping'] },
     checkoutQuote: { type: mongoose.Schema.Types.Mixed },
     checkoutSessionId: { type: String },
