@@ -4,9 +4,9 @@ const Order = require('../models/Order');
 const User = require('../models/User');
 const Product = require('../models/Product');
 const Discount = require('../models/Discount');
-const { createCheckoutSession, verifyPayment, retryOrderCheckoutSession, cancelCheckoutSession, garmentsPilotConfigured, refreshGarmentHold, checkGarmentsMerchant } = require('../services/stripeService');
+const { createCheckoutSession, verifyPayment, retryOrderCheckoutSession, cancelCheckoutSession, garmentsPilotConfigured, garmentsCatalogConfigured, refreshGarmentHold, checkGarmentsMerchant } = require('../services/stripeService');
 const Stock = require('../models/GarmentStock');
-const { PILOT, includesGarments, isGarmentsQuote, pilotAddress, quotePilot, updatePilotStock } = require('../services/garmentsPilot');
+const { PILOT, catalogSlug, includesGarments, isGarmentsQuote, pilotAddress, quotePilot, updatePilotStock } = require('../services/garmentsPilot');
 const { createFrankfurterRates } = require('../services/frankfurterRates');
 const { createOpenExchangeRates } = require('../services/openExchangeRates');
 const { ORDER_STATUS } = require('../config/constants');
@@ -22,7 +22,7 @@ const getRates = process.env.GARMENTS_FX_APP_ID
   : createFrankfurterRates();
 const pilotEnabled = async () => (await garmentsPilotConfigured());
 const quoteFor = async (input, userId) => includesGarments(input?.orderItems)
-  ? quotePilot(input, userId, { ...quoteDependencies, Stock, getRates, enabled: await pilotEnabled() })
+  ? quotePilot(input, userId, { ...quoteDependencies, Stock, getRates, enabled: await pilotEnabled(), catalogEnabled: garmentsCatalogConfigured() })
   : buildQuote(input, userId, quoteDependencies);
 
 const garmentAvailability = asyncHandler(async (req, res) => {
@@ -66,6 +66,46 @@ const setGarmentAvailability = asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store').json({ state });
 });
 
+const catalogEdition = req => {
+  if (!catalogSlug(req.params.slug)) throw Object.assign(new Error('Edition not found.'),{status:404});
+  return req.params.slug;
+};
+const catalogAvailability = asyncHandler(async(req,res)=>{
+  const slug=catalogEdition(req), gate=garmentsCatalogConfigured();
+  const find=()=>Stock.findById(slug).select('state catalogOpen').lean();
+  let item=await find();
+  if (gate && item?.state==='held') {
+    const refreshed=await new Promise(resolve=>{
+      const t=setTimeout(()=>resolve(false),1600);
+      void refreshGarmentHold(slug).then(()=>{clearTimeout(t);resolve(true);});
+    });
+    if (refreshed) item=await find();
+  }
+  const enabled=gate && item?.catalogOpen===true;
+  res.set('Cache-Control','no-store').json({enabled,available:enabled && item?.state==='available',sold:item?.state==='sold',fulfillment:'cafe_pickup'});
+});
+const catalogStockAdmin = asyncHandler(async(req,res)=>{
+  const slug=catalogEdition(req);
+  const item=await Stock.findById(slug).select('state catalogOpen').lean();
+  res.set('Cache-Control','no-store').json({state:item?.state||'unconfirmed',enabled:item?.catalogOpen===true,catalogReady:garmentsCatalogConfigured()});
+});
+const setCatalogStock = asyncHandler(async(req,res)=>{
+  const slug=catalogEdition(req);
+  const state=await updatePilotStock(Stock,req.body?.state,slug);
+  res.set('Cache-Control','no-store').json({state});
+});
+const setCatalogCheckout = asyncHandler(async(req,res)=>{
+  const slug=catalogEdition(req), enabled=req.body?.enabled;
+  if (typeof enabled!=='boolean') throw Object.assign(new Error('Choose open or paused.'),{status:400});
+  if(enabled){
+    const [merchant]=await Promise.all([checkGarmentsMerchant(),getRates()]);
+    if(!garmentsCatalogConfigured()||!merchant.liveKey||!merchant.chargesEnabled||merchant.merchantCountry!=='TH')
+      throw Object.assign(new Error('GARMENTS card checkout is not ready.'),{status:409});
+  }
+  const updated=await Stock.updateOne({_id:slug,...(enabled?{state:'available'}:{})},{$set:{catalogOpen:enabled}});
+  if(updated.matchedCount!==1) throw Object.assign(new Error('Confirm this edition is available at the café first.'),{status:409});
+  res.set('Cache-Control','no-store').json({enabled});
+});
 const getShippingConfig = (req, res) => {
   res.set('Cache-Control', 'no-store').json({ success: true,
     countries: (defaultConfig.enabledDestinations || Object.keys(defaultConfig.countryZones))
@@ -342,6 +382,7 @@ const cancelOrder = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
+  catalogAvailability, catalogStockAdmin, setCatalogStock, setCatalogCheckout,
   garmentAvailability,
   garmentsPreflight,
   setGarmentAvailability,

@@ -2,6 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const {
+  catalogAvailability, catalogStockAdmin, setCatalogStock, setCatalogCheckout,
   garmentAvailability, garmentsPreflight, setGarmentAvailability, setGarmentsCheckoutEnabled, getShippingConfig,
   quoteOrder,
   createOrder,
@@ -19,6 +20,10 @@ router.get('/garments-pilot', garmentAvailability);
 router.get('/garments-pilot/preflight', protect, admin, garmentsPreflight);
 router.put('/garments-pilot/checkout', protect, admin, setGarmentsCheckoutEnabled);
 router.put('/garments-pilot', protect, admin, setGarmentAvailability);
+router.get('/garments-stock/:slug', catalogAvailability);
+router.get('/garments-stock/:slug/admin', protect, admin, catalogStockAdmin);
+router.put('/garments-stock/:slug', protect, admin, setCatalogStock);
+router.put('/garments-stock/:slug/checkout', protect, admin, setCatalogCheckout);
 router.get('/shipping-config', getShippingConfig);
 router.post('/quote', protect, quoteOrder);
 

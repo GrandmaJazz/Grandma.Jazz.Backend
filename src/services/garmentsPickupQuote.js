@@ -124,4 +124,4 @@ async function buildGarmentsPickupQuote(input, userId, dependencies) {
   if (input?.fulfillment !== 'cafe_pickup') reject('Choose café pickup and review your basket.');
   return buildGarmentsQuote(input, userId, dependencies);
 }
-module.exports = { buildGarmentsQuote, buildGarmentsPickupQuote };
+module.exports = { buildGarmentsQuote, buildGarmentsPickupQuote, garmentEdition: slug => catalogue.get(slug) };

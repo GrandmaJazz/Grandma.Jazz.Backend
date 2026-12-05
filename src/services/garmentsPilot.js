@@ -1,6 +1,6 @@
 const { createHash } = require('node:crypto');
 const { makeUsdFxSnapshot, convertMinor } = require('./checkoutFx');
-const { buildGarmentsQuote } = require('./garmentsPickupQuote');
+const { buildGarmentsQuote, garmentEdition } = require('./garmentsPickupQuote');
 const { claimGarments, settleGarmentClaims } = require('./garmentPurchaseClaims');
 const { pickupSessionOutcome } = require('./garmentsPickupPayment');
 
@@ -19,14 +19,28 @@ function pilotAddress(body) {
   return body.shippingAddress.trim().replace(/\r\n/g, '\n');
 }
 
+const catalogSlug = slug => slug !== PILOT && typeof slug === 'string' && !!garmentEdition(slug);
+function orderGarmentSlugs(quote) {
+  const slugs = quote?.orderItems?.filter(item => item.source === 'garments').map(item => item.garment);
+  if (!slugs?.length || new Set(slugs).size !== slugs.length || slugs.some(slug => !garmentEdition(slug)))
+    fail('The order does not identify unique GARMENTS pieces.', 400);
+  return slugs.sort();
+}
+
 async function quotePilot(body, userId, dependencies) {
-  if (!dependencies.enabled) fail('GARMENTS checkout is not open yet.', 503);
-  if (body.orderItems?.filter(x => x?.garment !== undefined).some(x => x.garment !== PILOT))
-    fail('Only Edition 013 is in this pilot.', 400);
+  const requested = Array.isArray(body?.orderItems) ? body.orderItems.filter(x => x?.garment !== undefined).map(x => x.garment) : [];
+  const hasCatalog = requested.some(slug => slug !== PILOT);
+  if (hasCatalog && !dependencies.catalogEnabled) fail('Only Edition 013 is in this pilot.', 400);
+  if (requested.some(slug => slug !== PILOT && !catalogSlug(slug))) fail('This edition is not offered at checkout.', 400);
+  if (requested.includes(PILOT) && !dependencies.enabled) fail('GARMENTS checkout is not open yet.', 503);
+  if (hasCatalog && body.fulfillment !== 'cafe_pickup') fail('Choose café pickup for these editions. Ask Joy about delivery.', 400);
   const address = pilotAddress(body);
   const quote = await buildGarmentsQuote(body, userId, {
     ...dependencies,
-    availableGarments: async () => new Set(await dependencies.Stock.exists({ _id: PILOT, state: 'available' }) ? [PILOT] : []),
+    availableGarments: async slugs => new Set((await Promise.all(slugs.map(async slug => {
+      const rules = slug === PILOT ? {} : { catalogOpen:true };
+      return await dependencies.Stock.exists({ _id:slug, state:'available', ...rules }) ? slug : null;
+    }))).filter(Boolean)),
     loadGarmentShipping: async () => new Map([[PILOT, { domesticFlatPilot: true, approvedDestinations: ['Thailand'] }]]),
   });
   if (quote.orderItems.length + (quote.fulfillment === 'shipping' ? 1 : 0) > 100)
@@ -45,9 +59,12 @@ async function quotePilot(body, userId, dependencies) {
 async function startPilotOrder(document, { transaction, Stock, Lock, Order, requirePilotOpen = false }) {
   return transaction(async tx => {
     const [order] = await Order.create([document], { session: tx });
-    const claimed = await Stock.updateOne({ _id: PILOT, state: 'available', ...(requirePilotOpen ? { pilotOpen: true } : {}) },
-      { $set: { state: 'held', order: order._id } }, { session: tx });
-    if (claimed.modifiedCount !== 1) fail('Edition 013 is already held or sold.');
+    for (const slug of orderGarmentSlugs(document.checkoutQuote)) {
+      const gate = slug === PILOT ? (requirePilotOpen ? {pilotOpen:true} : {}) : {catalogOpen:true};
+      const claimed = await Stock.updateOne({_id:slug,state:'available',...gate},
+        {$set:{state:'held',order:order._id}},{session:tx});
+      if (claimed.modifiedCount !== 1) fail('A GARMENTS piece is already held, sold, or no longer offered.');
+    }
     await claimGarments(Lock, order, tx);
     return order;
   });
@@ -72,10 +89,12 @@ async function reconcilePilot(session, order, { transaction, Stock, Lock, Order,
     if (fresh.status !== 'pending') fail('This GARMENTS order is no longer pending.');
     await settleGarmentClaims(Lock, fresh, session, tx, at);
     const paid = outcome === 'paid';
-    const stock = await Stock.updateOne({ _id: PILOT, state: 'held', order: fresh._id }, paid
-      ? { $set: { state: 'sold' } }
-      : { $set: { state: 'available' }, $unset: { order: '' } }, { session: tx });
-    if (stock.modifiedCount !== 1) fail('GARMENTS stock could not be reconciled.');
+    for (const slug of orderGarmentSlugs(fresh.checkoutQuote)) {
+      const stock = await Stock.updateOne({ _id:slug, state:'held', order:fresh._id },paid
+        ? {$set:{state:'sold'}}
+        : {$set:{state:'available'},$unset:{order:''}},{session:tx});
+      if (stock.modifiedCount !== 1) fail('GARMENTS stock could not be reconciled.');
+    }
     fresh.set(paid ? { isPaid: true, paymentId, paidAt: at, status: 'paid' } : { status: 'canceled' });
     await fresh.save({ session: tx });
     if (paid && fresh.discountCode)
@@ -84,14 +103,15 @@ async function reconcilePilot(session, order, { transaction, Stock, Lock, Order,
   });
 }
 
-async function updatePilotStock(Stock, state) {
+async function updatePilotStock(Stock, state, slug=PILOT) {
+  if (slug !== PILOT && !catalogSlug(slug)) fail("This edition is not offered at checkout.", 404);
   if (!['available', 'withdrawn', 'sold'].includes(state)) fail('Choose available, withdrawn or sold.', 400);
   // Initialize a physically verified item as withdrawn; no edit may overwrite a
   // Stripe order's hold, or reopen any sold item.
-  await Stock.updateOne({ _id: PILOT }, { $setOnInsert: { state: 'withdrawn' } }, { upsert: true });
-  const result = await Stock.updateOne({ _id: PILOT, state: { $in: ['available', 'withdrawn'] } }, { $set: { state } });
+  await Stock.updateOne({ _id: slug }, { $setOnInsert: { state: 'withdrawn' } }, { upsert: true });
+  const result = await Stock.updateOne({ _id: slug, state: { $in: ['available', 'withdrawn'] } }, { $set: { state, ...(slug !== PILOT && state !== 'available' ? { catalogOpen:false } : {}) } });
   if (result.matchedCount !== 1) fail('This item is held in checkout or already sold.');
   return state;
 }
 
-module.exports = { PILOT, isGarmentsQuote, includesGarments, pilotAddress, quotePilot, startPilotOrder, reconcilePilot, updatePilotStock };
+module.exports = { PILOT, catalogSlug, orderGarmentSlugs, isGarmentsQuote, includesGarments, pilotAddress, quotePilot, startPilotOrder, reconcilePilot, updatePilotStock };
