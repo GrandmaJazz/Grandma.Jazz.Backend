@@ -1,6 +1,7 @@
 //backend/src/controllers/productController.js
 const asyncHandler = require('express-async-handler');
 const Product = require('../models/Product');
+const { SHIRT_ID, shirtStock } = require('../services/shirtStock');
 
 // @desc    ดึงข้อมูลสินค้าทั้งหมด
 // @route   GET /api/products
@@ -51,9 +52,11 @@ const getProductById = asyncHandler(async (req, res) => {
   const product = await Product.findById(req.params.id);
   
   if (product) {
+    const isShirt = String(product._id) === SHIRT_ID;
+    if (isShirt) res.set('Cache-Control', 'no-store');
     res.json({
       success: true,
-      product
+      product: isShirt ? { ...product.toObject(), shirtAvailableVariants: shirtStock(product) } : product
     });
   } else {
     res.status(404);
@@ -76,7 +79,7 @@ const createProduct = asyncHandler(async (req, res) => {
 });
 
 const updateProduct = asyncHandler(async (req, res) => {
-  const data = productInput(req.body, true);
+  const data = productInput(req.body, true, req.params.id.toLowerCase());
   const product = await Product.findById(req.params.id);
   if (!product) { res.status(404); throw new Error('Product not found.'); }
   if (data.isFeatured && !product.isFeatured && await Product.countDocuments({ isFeatured: true }) >= 4) {

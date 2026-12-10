@@ -1,5 +1,6 @@
 //backend/src/models/Product.js
 const mongoose = require('mongoose');
+const { validShirtStock } = require('../services/shirtStock');
 
 const productSchema = mongoose.Schema(
   {
@@ -42,6 +43,11 @@ const productSchema = mongoose.Schema(
         },
         message: 'At least one image is required'
       }
+    },
+    shirtAvailableVariants: {
+      type: [String],
+      default: undefined,
+      validate: { validator: validShirtStock, message: 'Invalid T-shirt stock selection.' },
     },
     isOutOfStock: {
       type: Boolean,

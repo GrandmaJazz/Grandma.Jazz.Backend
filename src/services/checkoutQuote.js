@@ -4,8 +4,7 @@ const HAT_ID = '69296a1cbe2f425d5baed4a7';
 const HAT_COLOURS = ['Cream', 'Black', 'Brown'];
 const BAG_ID = '6aaa37a3af0110889be25e65';
 const COLOURS = { [HAT_ID]: HAT_COLOURS, [BAG_ID]: ['Black', 'White'] };
-const SHIRT_ID = '6aaa37d4af0110889be25e6c';
-const SHIRT_SIZES = ['S', 'M', 'L', 'XL', 'XXL'];
+const { SHIRT_ID, SHIRT_SIZES, SHIRT_COLOURS, SHIRT_IMAGE_INDEX, shirtCanSell, shirtStockMessage } = require('./shirtStock');
 
 class CheckoutError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
@@ -65,24 +64,28 @@ async function buildQuote(input, userId, { findProducts, findDiscount, hasPaidOr
     if (id !== SHIRT_ID && item.size != null) fail('This product does not use a size selection.');
     const size = id === SHIRT_ID ? item.size : undefined;
     if (COLOURS[id] && !COLOURS[id].includes(item.colour)) fail(`Choose a ${id === HAT_ID ? 'hat' : 'bag'} colour: ${COLOURS[id].join(', ')}.`);
-    if (!COLOURS[id] && item.colour != null) fail('This product does not use a colour selection.');
-    const colour = COLOURS[id] ? item.colour : undefined;
-    const key = colour ? `${id}:${colour}` : id;
-    if (quantities.has(key) && quantities.get(key).size !== size) fail('Please use one T-shirt size per checkout, or contact us for mixed sizes.');
+    if (id === SHIRT_ID && item.colour != null && !SHIRT_COLOURS.includes(item.colour)) fail('Choose a T-shirt colour: Black or Beige.');
+    if (id !== SHIRT_ID && !COLOURS[id] && item.colour != null) fail('This product does not use a colour selection.');
+    const colour = id === SHIRT_ID ? item.colour ?? undefined : COLOURS[id] ? item.colour : undefined;
+    // Legacy carts without a colour mean Black only; never substitute another colour.
+    const key = id === SHIRT_ID ? `${id}:${colour ?? 'Black'}:${size}` : colour ? `${id}:${colour}` : id;
     const quantity = (quantities.get(key)?.quantity || 0) + item.quantity;
     if (quantity > 99) fail('Maximum quantity is 99 per product.');
-    quantities.set(key, { id, quantity, size, colour });
+    quantities.set(key, { id, quantity, size, colour: colour ?? quantities.get(key)?.colour });
   }
   const products = await findProducts([...new Set([...quantities.values()].map(item => item.id))]);
   const orderItems = [...quantities.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, { id, quantity, size, colour }]) => {
     const product = products.find(p => String(p._id) === id);
     if (!product) fail('A product in your cart no longer exists.', 404);
     if (product.isOutOfStock) fail(`${product.name} is out of stock.`);
+    if (id === SHIRT_ID && !shirtCanSell(product, size, colour)) fail(shirtStockMessage(size, colour), 409);
     if (!Number.isFinite(product.price) || product.price < 0 || product.price > 100000 ||
         !Number.isFinite(product.weight) || product.weight <= 0 || product.weight > 30)
       fail(`${product.name} needs a valid store price and weight.`, 503);
-    return { product: id, name: size || colour ? `${product.name} · ${size || colour}` : product.name, ...(size ? { size } : {}), ...(colour ? { colour } : {}), quantity, price: Math.round(product.price * 100) / 100,
-      weight: product.weight, image: product.images[colour ? COLOURS[id].indexOf(colour) : 0] || product.images[0] };
+    const options = [colour, size].filter(Boolean).join(' / ');
+    const imageIndex = colour ? (id === SHIRT_ID ? SHIRT_IMAGE_INDEX[colour] : COLOURS[id].indexOf(colour)) : 0;
+    return { product: id, name: options ? `${product.name} · ${options}` : product.name, ...(size ? { size } : {}), ...(colour ? { colour } : {}), quantity, price: Math.round(product.price * 100) / 100,
+      weight: product.weight, image: product.images[imageIndex] || product.images[0] };
   });
   if (!pickupMerchandiseOnly && input.destinationCountry !== 'Thailand' && config.internationalProductIds && orderItems.some(item => !config.internationalProductIds.includes(item.product))) {
     fail('This basket includes an item that needs a destination and contents check. Contact the shop before overseas delivery.');

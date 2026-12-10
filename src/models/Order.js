@@ -14,7 +14,7 @@ const orderItemSchema = mongoose.Schema({
     type: String,
     required: true
   },
-  colour: { type: String, enum: ['Cream', 'Black', 'Brown', 'White'] },
+  colour: { type: String, enum: ['Cream', 'Black', 'Brown', 'White', 'Beige'] },
   size: { type: String, enum: ['S', 'M', 'L', 'XL', 'XXL'] },
   quantity: {
     type: Number,

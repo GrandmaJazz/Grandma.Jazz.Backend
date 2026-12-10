@@ -12,6 +12,7 @@ const { createOpenExchangeRates } = require('../services/openExchangeRates');
 const { ORDER_STATUS } = require('../config/constants');
 
 const { buildQuote, assertQuoteAccepted, defaultConfig } = require('../services/checkoutQuote');
+const { SHIRT_ID, shirtCanSell, shirtStockMessage } = require('../services/shirtStock');
 const quoteDependencies = {
   findProducts: ids => Product.find({ _id: { $in: ids } }),
   findDiscount: code => Discount.findOne({ code }),
@@ -334,8 +335,19 @@ const retryPayment = asyncHandler(async (req, res) => {
     res.status(409);
     throw new Error('Please start a new checkout to review current prices and shipping.');
   }
-  const quote = isGarmentsQuote(order.checkoutQuote) ? order.checkoutQuote : await quoteFor({ orderItems: order.orderItems.map(item => ({
-    product: String(item.product), quantity: item.quantity, ...(item.size ? { size: item.size } : {}) })),
+  const mixedOrder = isGarmentsQuote(order.checkoutQuote);
+  if (mixedOrder) {
+    const shirts = order.orderItems.filter(item => String(item.product) === SHIRT_ID);
+    if (shirts.length) {
+      const shirt = await Product.findById(SHIRT_ID);
+      for (const item of shirts) {
+        if (!shirtCanSell(shirt, item.size, item.colour))
+          throw Object.assign(new Error(shirtStockMessage(item.size, item.colour)), { status: 409 });
+      }
+    }
+  }
+  const quote = mixedOrder ? order.checkoutQuote : await quoteFor({ orderItems: order.orderItems.map(item => ({
+    product: String(item.product), quantity: item.quantity, ...(item.size ? { size: item.size } : {}), ...(item.colour ? { colour: item.colour } : {}) })),
     destinationCountry: order.destinationCountry, discountCode: order.discountCode }, req.user._id);
   assertQuoteAccepted(quote, order.checkoutQuote.quoteId);
   const { session } = await retryOrderCheckoutSession(order._id, quote);

@@ -26,16 +26,26 @@ test('unreviewed destinations, import-sensitive items and expired overseas rates
   assert.throws(()=>calculateShipping('United Kingdom',100,config,new Date('2026-11-19T00:00:00Z')),/review/);
   assert.equal(calculateShipping('Thailand',100,config,new Date('2026-11-20T00:00:00Z')).rateThb,50);
 });
-test('T-shirt size is required, retained and included in the accepted payment quote', async () => {
-  const base={orderItems:[{product:tee,quantity:1}],destinationCountry:'United Kingdom'};
-  for (const size of [undefined,'XS','XXXL','m','<script>']) await assert.rejects(buildQuote({...base,orderItems:[{product:tee,quantity:1,size}]},'user',deps),/Choose a T-shirt size/);
-  const quotes=[];
-  for (const size of ['S','M','L','XL','XXL']) {
-    const q=await buildQuote({...base,orderItems:[{product:tee,quantity:1,size,price:0,weight:0}]},'user',deps);
-    assert.equal(q.orderItems[0].size,size);assert.equal(q.orderItems[0].name,'T-shirt · '+size);assert.equal(q.subtotalCents,4000);quotes.push(q.quoteId);
-  }
-  assert.equal(new Set(quotes).size,5);
-  await assert.rejects(buildQuote({...base,orderItems:[{product:tee,quantity:1,size:'S'},{product:tee,quantity:1,size:'M'}]},'user',deps),/one T-shirt size/);
+test('T-shirt variants are stocked authoritatively and retained in separate quote lines', async () => {
+  const base={destinationCountry:'United Kingdom'};
+  const teeLine=(size,colour,quantity=1)=>({product:tee,quantity,size,colour});
+  for (const size of [undefined,'XS','XXXL','m','<script>'])
+    await assert.rejects(buildQuote({...base,orderItems:[teeLine(size,'Black')]},'user',deps),/Choose a T-shirt size/);
+  for (const [colour,size] of [['Black','XL'],['Black','XXL'],['Beige','S'],['Beige','M'],['Beige','L'],['Beige','XL'],['Beige','XXL']])
+    await assert.rejects(buildQuote({...base,orderItems:[teeLine(size,colour)]},'user',deps),{status:409,message:/sold out/});
+  const q=await buildQuote({...base,orderItems:[teeLine('S','Black'),teeLine('M','Black'),teeLine('S','Black',2),teeLine('L','Black')]},'user',deps);
+  assert.deepEqual(q.orderItems.map(line=>[line.name,line.colour,line.size,line.quantity]),[
+    ['T-shirt · Black / L','Black','L',1],['T-shirt · Black / M','Black','M',1],['T-shirt · Black / S','Black','S',3]]);
+  assert.equal(q.subtotalCents,20000);
+  const legacy=await buildQuote({...base,orderItems:[teeLine('S')]},'user',deps);
+  assert.equal(legacy.orderItems[0].name,'T-shirt · S');
+  assert.equal(legacy.orderItems[0].colour,undefined);
+  await assert.rejects(buildQuote({...base,orderItems:[teeLine('XL')]},'user',deps),/sold out/);
+  const restocked={...deps,findProducts:async()=>[{...products[0],shirtAvailableVariants:['Beige:XL'],images:['main','beige','black']}]};
+  const restock=await buildQuote({...base,orderItems:[teeLine('XL','Beige')]},'user',restocked);
+  assert.equal(restock.orderItems[0].image,'beige');
+  assert.equal(restock.orderItems[0].colour,'Beige');
+  await assert.rejects(buildQuote({...base,orderItems:[teeLine('XL')]},'user',restocked),/Black.*sold out/);
 });
 
 test('new empty water flasks receive one authoritative mixed-cart overseas charge', async () => {
@@ -65,7 +75,7 @@ test('hat colours are server-validated, distinct order lines with their matching
   assert.equal(q.subtotalCents,3600);assert.equal(q.shipping.productWeightGrams,900);
   assert.deepEqual(q.orderItems.map(x=>[x.name,x.colour,x.image]),[['Smoking Hat · Black','Black','black.jpg'],['Smoking Hat · Brown','Brown','brown.jpg']]);
   for(const colour of [undefined,'red','brown','<script>']) await assert.rejects(buildQuote({...input,orderItems:[{product:hat,quantity:1,colour}]},'user',dependencies),/hat colour/);
-  await assert.rejects(buildQuote({...input,orderItems:[{product:tee,quantity:1,size:'M',colour:'Brown'}]},'user',deps),/colour selection/);
+  await assert.rejects(buildQuote({...input,orderItems:[{product:tee,quantity:1,size:'M',colour:'Brown'}]},'user',deps),/T-shirt colour/);
   const changed=await buildQuote({...input,orderItems:[{product:hat,quantity:3,colour:'Cream'}]},'user',dependencies);
   assert.notEqual(changed.quoteId,q.quoteId);
 });

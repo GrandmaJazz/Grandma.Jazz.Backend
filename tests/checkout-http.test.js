@@ -72,3 +72,25 @@ test('expired international rates are omitted from destination list while Thaila
   assert.equal(domestic.status,200);assert.equal(domestic.body.quote.shipping.rateThb,shippingConfig.domesticFlatThb);
  } finally { shippingConfig.reviewDueAt=activeReview; }
 });
+
+test('shop quote rechecks T-shirt stock before starting payment', async()=>{
+ const {SHIRT_ID}=require('../src/services/shirtStock');
+ const previous=product;
+ const beforeCapture=captured;
+ const shirtCart={...cart,destinationCountry:'Thailand',orderItems:[
+  {product:SHIRT_ID,colour:'Black',size:'S',quantity:1},
+  {product:SHIRT_ID,colour:'Black',size:'M',quantity:1},
+ ]};
+ try {
+  product={...product,_id:SHIRT_ID,shirtAvailableVariants:['Black:S','Black:M','Black:L']};
+  const allowed=await request('/quote',shirtCart);
+  assert.equal(allowed.status,200);
+  assert.deepEqual(allowed.body.quote.orderItems.map(line=>[line.size,line.colour]),[['M','Black'],['S','Black']]);
+  const soldOut=await request('/quote',{...shirtCart,orderItems:[{product:SHIRT_ID,colour:'Beige',size:'S',quantity:1}]});
+  assert.equal(soldOut.status,409);
+  product={...product,shirtAvailableVariants:['Black:S','Black:L']};
+  const stale=await request('',{...shirtCart,shippingAddress:'Test address',quoteId:allowed.body.quote.quoteId});
+  assert.equal(stale.status,409);assert.match(stale.body.message,/Black.*M is sold out/);
+  assert.equal(captured,beforeCapture);
+ } finally { product=previous; }
+});

@@ -1,6 +1,7 @@
 const { CheckoutError } = require('./checkoutQuote');
+const { SHIRT_ID, validShirtStock } = require('./shirtStock');
 const categories = ['merchandise', 'coffees', 'teas', 'garments'];
-function productInput(body, partial = false) {
+function productInput(body, partial = false, productId) {
   const data = {};
   for (const field of ['name', 'description', 'category']) {
     if (partial && body[field] === undefined) continue;
@@ -25,6 +26,11 @@ function productInput(body, partial = false) {
     if (body[field] === undefined) { if (!partial) data[field] = false; continue; }
     if (![true, false, 'true', 'false'].includes(body[field])) throw new CheckoutError(`Invalid ${field} value.`);
     data[field] = body[field] === true || body[field] === 'true';
+  }
+  if (Object.hasOwn(body, 'shirtAvailableVariants')) {
+    if (productId !== SHIRT_ID || !validShirtStock(body.shirtAvailableVariants))
+      throw new CheckoutError('Invalid T-shirt stock selection.');
+    data.shirtAvailableVariants = [...body.shirtAvailableVariants];
   }
   return data;
 }
